@@ -159,6 +159,39 @@ await test('no 404s (favicon) and no page errors on load', async () => {
   await page.context().close();
 });
 
+await test('a second tab never undoes what the first one saved', async () => {
+  const one = await newPage();
+  await one.goto(BASE); await wait(400);
+  const two = await one.context().newPage();
+  await two.goto(BASE); await wait(400);
+  await one.evaluate(() => { state.people.push({ id: 'c3', name: 'Casey', date: '1990-01-01', time: null, died: null, updated: 5 }); save(); });
+  await wait(300);
+  await two.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await two.evaluate(() => setTab('ms'));
+  eq(await one.evaluate(() => JSON.parse(localStorage.getItem('lifecounter.v1')).people.map(x => x.id).sort()), ['a1', 'b2', 'c3'], 'people kept');
+  await one.context().close();
+});
+
+await test('age gaps come from the real dates (2001 to 2004 is 3 years)', async () => {
+  const page = await newPage({ seed: false });
+  await page.addInitScript(s => localStorage.setItem('lifecounter.v1', s), JSON.stringify({ people: [
+    { id: 'a', name: 'A', date: '2001-01-01', time: null, updated: 1 }, { id: 'b', name: 'B', date: '2004-01-01', time: null, updated: 1 }] }));
+  await page.goto(BASE); await wait(400);
+  const t = await page.textContent('#v-friends');
+  if (!t.includes('younger by 3y 0m')) throw new Error(t.slice(0, 120));
+  await page.context().close();
+});
+
+await test('first screen can load a backup', async () => {
+  const page = await newPage({ seed: false });
+  await page.goto(BASE); await wait(400);
+  const [fc] = await Promise.all([page.waitForEvent('filechooser', { timeout: 4000 }), page.click('[data-load]', { timeout: 4000 })]);
+  await fc.setFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(PEOPLE)) });
+  await page.waitForSelector('.chip', { timeout: 4000 });
+  eq(await page.evaluate(() => state.people.length), 2, 'people loaded');
+  await page.context().close();
+});
+
 await browser.close();
 server.close();
 console.log(`${passed} passed, ${failed} failed`);

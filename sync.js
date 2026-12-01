@@ -44,13 +44,13 @@
   function dayStr(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
 
   // Every future milestone (including "would have" ones) as a Google event body.
-  function desiredEvents(people, now, timeZone) {
+  function desiredEvents(people, now, timeZone, withPast) {
     const out = [];
     for (const p of people) {
       if (p.noYear) continue;
       const birth = L.birthDate(p);
       for (const m of L.milestones(birth)) {
-        if (m.date <= now) continue;
+        if (!withPast && m.date <= now) continue;
         const ev = {
           id: eventId(p.id, m.key),
           summary: L.eventTitle(p, m),
@@ -77,8 +77,10 @@
   }
 
   // Compare what's in the Life Counter calendar with what should be there.
-  // Only events carrying our private "lc" mark are ever touched.
-  function planCalendar(desired, existing) {
+  // Only events carrying our private "lc" mark are ever touched. `all` (desiredEvents with past ones)
+  // keeps milestones already reached: without it every sync deleted them from the calendar.
+  function planCalendar(desired, existing, all) {
+    const reached = new Map((all || []).map(e => [e.id, e]));
     const mine = existing.filter(e => e.extendedProperties && e.extendedProperties.private && e.extendedProperties.private.lc === '1');
     const have = new Map(mine.map(e => [e.id, e]));
     const want = new Map(desired.map(e => [e.id, e]));
@@ -88,19 +90,28 @@
       if (!cur) insert.push(e);
       else if (cur.summary !== e.summary || startKey(cur.start) !== startKey(e.start)) update.push(e);
     }
-    for (const e of mine) if (!want.has(e.id)) remove.push(e.id);
+    for (const e of mine) {
+      const r = reached.get(e.id);
+      if (!want.has(e.id) && !(r && startKey(r.start) === startKey(e.start))) remove.push(e.id);
+    }
     return { insert, update, remove };
   }
 
   // ---------- birthdays found in Google Calendar ----------
+  const BIRTHDAY_WORDS = ['birthday', 'bday', 'b-day', '🎂'];
   const BDAY = /\b(?:birthday|bday|b-day)\b|🎂/i;
-  const NAME_RE = /^(.*?)(?:'s|’s|s')?\s+(?:birthday|bday|b-day)\b.*$/i;
+  const NAME_RE = /^(.*?)\s+(?:birthday|bday|b-day)\b.*$/i;
+  const ORDINAL = /\s+(?:\d{1,3}(?:st|nd|rd|th)|sweet sixteen)$/i;
+  const own = s => s.replace(/['’]s$/i, '').replace(/(s)['’]$/i, '$1'); // Wes's -> Wes, James' -> James
   function nameFrom(summary) {
     // Drop emoji and decoration ("🎂 Wes's Birthday!!") but keep letters, digits, apostrophes, dots, hyphens.
     const s = (summary || '').replace(/[^\p{L}\p{N}'’.\- ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+    const of = s.match(/^(?:happy\s+)?(?:birthday|bday|b-day)\s+(?:of|for)\s+(.+)$/i);
+    if (of) return own(of[1].trim());
     const m = s.match(NAME_RE);
-    if (m && m[1].trim()) return m[1].trim();
-    const n = s.replace(/\b(?:birthday|bday|b-day)\b/i, '').replace(/^[\s\-–.]+|[\s\-–.]+$/g, '').trim();
+    const before = m ? own(m[1].trim().replace(ORDINAL, '').trim()) : '';
+    if (before && !/^happy$/i.test(before)) return before;
+    const n = s.replace(/^happy\s+/i, '').replace(/\b(?:birthday|bday|b-day)\b/i, '').replace(/^[\s\-–.]+|[\s\-–.]+$/g, '').trim();
     return n || null;
   }
 
@@ -111,35 +122,47 @@
     return y && y <= now.getFullYear() ? y : null;
   }
 
+  // Birth year in the title, e.g. "Mom's Birthday (1970)". Only a year before the event was made.
+  function yearFromTitle(summary, createdYear, now) {
+    const m = String(summary || '').match(/\b(19\d\d|20\d\d)\b/);
+    const y = m && Number(m[1]);
+    return y && y < (createdYear || now.getFullYear()) ? y : null;
+  }
+
   // items: Calendar API events (series masters). An item with _bdayCal came from a calendar
   // named for birthdays, so every event in it counts. Returns [{googleId, name, date, noYear}].
   function parseBirthdays(items, now) {
-    const seen = new Set(), out = [];
+    const seen = new Map(), out = [];
     for (const e of items || []) {
-      if (!e || e.status === 'cancelled' || !e.start) continue;
+      if (!e || e.status === 'cancelled' || !e.start || e.recurringEventId) continue;
       const isBirthdayType = e.eventType === 'birthday';
       if (isBirthdayType && e.birthdayProperties && e.birthdayProperties.type && e.birthdayProperties.type !== 'birthday') continue;
       if (!isBirthdayType && !e._bdayCal) {
         if (!BDAY.test(e.summary || '')) continue;
-        if (!(e.recurrence || []).some(r => /FREQ=YEARLY/.test(r))) continue;
+        if (!(e.recurrence || []).some(r => /FREQ=YEARLY|FREQ=MONTHLY(?=.*INTERVAL=12\b)/.test(r))) continue;
       }
       let raw = e.start.date || (e.start.dateTime || '').slice(0, 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) continue;
       const name = nameFrom(e.summary);
       if (!name) continue;
       let year = Number(raw.slice(0, 4));
-      const written = yearFromText(e.description, now);
+      const createdYear = e.created ? new Date(e.created).getFullYear() : null;
+      const written = yearFromText(e.description, now) || yearFromTitle(e.summary, createdYear, now);
       let noYear;
       if (written) { year = written; raw = written + raw.slice(4); noYear = false; }
       else {
-        const createdYear = e.created ? new Date(e.created).getFullYear() : null;
         // A series that starts the year it was made (or later), or before 1900, has no real birth year.
         noYear = year < 1900 || year > now.getFullYear() || (createdYear !== null && year >= createdYear);
       }
+      // Feb 29 with a year that has none, or a day still to come, can't be the birth date.
+      if (!noYear && (!realDate(raw) || L.isFutureDay(raw, now))) noYear = true;
       const key = name.toLowerCase() + raw.slice(4);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ googleId: e.id, name, date: raw, noYear });
+      // The same birthday from two calendars: keep the one that knows the year.
+      const had = seen.get(key);
+      if (had) { if (had.noYear && !noYear) Object.assign(had, { googleId: e.id, date: raw, noYear }); continue; }
+      const row = { googleId: e.id, name, date: raw, noYear };
+      seen.set(key, row);
+      out.push(row);
     }
     return out.sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -181,5 +204,5 @@
     return out;
   }
 
-  return { mergeDocs, sameDoc, eventId, desiredEvents, planCalendar, nameFrom, parseBirthdays, alreadyHave, birthdayCalendars, cleanImport };
+  return { mergeDocs, sameDoc, eventId, desiredEvents, planCalendar, nameFrom, parseBirthdays, alreadyHave, birthdayCalendars, BIRTHDAY_WORDS, realDate, cleanImport };
 });

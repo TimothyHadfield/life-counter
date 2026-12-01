@@ -63,6 +63,7 @@
 
   // Whole calendar years/months/days between two dates, plus the remainder.
   function calendarAge(birth, now) {
+    if (now < birth) now = birth; // born later today (no birth time counts from noon): zero, not minus a year
     let years = now.getFullYear() - birth.getFullYear();
     if (addMonths(birth, years * 12) > now) years--;
     let months = 0;
@@ -86,7 +87,7 @@
 
   // Every way to say how old someone is.
   function ages(birth, now) {
-    const ms = now - birth;
+    const ms = Math.max(0, now - birth);
     return {
       years: ms / (YEAR_DAYS * DAY),
       months: totalMonths(birth, now),
@@ -220,7 +221,7 @@
   }
 
   function facts(birth, now) {
-    const ms = now - birth;
+    const ms = Math.max(0, now - birth);
     const minutes = ms / MIN;
     const days = ms / DAY;
     const nb = nextBirthday(birth, now);

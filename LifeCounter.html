@@ -7,8 +7,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Life Counter</title>
-<link rel="icon" href="icon.svg?v=2026-10-17.2" type="image/svg+xml">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=2026-10-17.2">
+<link rel="icon" href="icon.svg?v=2026-12-01.1" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=2026-12-01.1">
 <meta name="description" content="How old you and your friends are in every unit, live to the second, with dated milestones like 1 billion seconds.">
 <style>
   :root {
@@ -187,11 +187,11 @@
 <div class="sheet" id="sheet"></div>
 
 <!-- Bump BUILD, every ?v= below and version.json together (tests/build.test.js checks). -->
-<script src="lifecalc.js?v=2026-10-17.2"></script>
-<script src="sync.js?v=2026-10-17.2"></script>
+<script src="lifecalc.js?v=2026-12-01.1"></script>
+<script src="sync.js?v=2026-12-01.1"></script>
 <script>
 'use strict';
-const BUILD = '2026-10-17.2';
+const BUILD = '2026-12-01.1';
 const L = window.LifeCalc;
 const STORE = 'lifecounter.v1';
 const $ = (s, el = document) => el.querySelector(s);
@@ -209,6 +209,12 @@ function load(key) {
 }
 let state = load(STORE);
 function persist() { try { localStorage.setItem(storeKey, JSON.stringify(state)); } catch (e) {} }
+// Another tab of this site saved: merge it in, so this tab's next save can't undo it.
+function mergeTabs() {
+  const other = load(storeKey);
+  LCApp.applyDoc(window.LifeSync.mergeDocs(other, LCApp.getDoc()));
+}
+window.addEventListener('storage', e => { if (e.key === storeKey) mergeTabs(); });
 function save() { persist(); if (acctUid && window.LCCloud) LCCloud.push(); }
 const plain = o => JSON.parse(JSON.stringify(o));
 
@@ -399,7 +405,7 @@ function renderFriends() {
   }
   const pairs = others.map(o => {
     const c = L.compare(b, L.birthDate(o));
-    const gap = span(new Date(0), new Date(c.gapMs));
+    const gap = span(b, L.birthDate(o));
     const twice = c.aIsOlder ? twiceLine(p, o, c.doubleAgeDay, 'div class="s num"') : twiceLine(o, p, c.doubleAgeDay, 'div class="s num"');
     return `<div class="pair"><div class="n" style="display:flex;align-items:center;gap:8px"><span style="flex:1">${esc(o.name)} <span class="muted">· ${c.gapMs === 0 ? 'same age' : (c.aIsOlder ? 'younger' : 'older') + ' by ' + gap}</span></span>${compareBtn(p, o)}</div>
       <div class="s num">${fmt(Math.round(c.gapMs / 1000))} seconds apart · ${fmt(Math.round(c.gapDays))} days</div>
@@ -425,7 +431,8 @@ function formHTML(p) {
 }
 function welcomeHTML() {
   return `<div class="welcome"><h1>Life Counter</h1><p class="muted">Start with your birthday.</p>${formHTML(null)}
-    <p class="note">Have an account? <button class="btn small" data-signin>Sign in with Google</button></p></div>`;
+    <p class="note">Have an account? <button class="btn small" data-signin>Sign in with Google</button></p>
+    <p class="note">Have a backup? <button class="btn small" data-load>Load backup</button></p></div>`;
 }
 function bindForm(root, existing) {
   $('[data-save]', root).onclick = () => {
@@ -542,7 +549,8 @@ function birthdaySheet(found) {
       : `<p class="muted">None found.</p><div class="actions"><button class="btn" data-cancel>Close</button></div>`}`, el => {
     const add = $('[data-addbd]', el);
     if (add) add.onclick = () => {
-      let n = 0;
+      const add = [];
+      let bad = null;
       el.querySelectorAll('input[type=checkbox][data-i]').forEach(cb => {
         if (!cb.checked || cb.disabled) return;
         const f = found[+cb.dataset.i];
@@ -551,10 +559,13 @@ function birthdaySheet(found) {
           const y = +($(`[data-y="${cb.dataset.i}"]`, el) || {}).value;
           if (!(y >= 1900 && y <= new Date().getFullYear())) return;
           date = String(y) + f.date.slice(4);
+          if (!window.LifeSync.realDate(date) || L.isFutureDay(date, new Date())) { bad = bad || $(`[data-y="${cb.dataset.i}"]`, el); return; }
         }
-        state.people.push({ id: uid(), name: f.name.slice(0, 40), date, time: null, died: null, googleId: f.googleId, updated: Date.now() });
-        n++;
+        add.push({ id: uid(), name: f.name.slice(0, 40), date, time: null, died: null, googleId: f.googleId, updated: Date.now() });
       });
+      if (bad) { bad.focus(); return; } // Feb 29 in a year without one, or a day still to come
+      const n = add.length;
+      state.people.push(...add);
       save(); closeSheet(); render();
       if (n) setTimeout(() => alert(`Added ${n} ${n === 1 ? 'person' : 'people'}.`), 50);
     };
@@ -573,7 +584,7 @@ function peopleSheet() {
     <div class="actions"><button class="btn primary" data-add>+ Add</button><button class="btn" data-ics-all>Calendar: everyone</button></div>
     <div class="sub">Backup</div>
     <div class="actions"><button class="btn" data-export>Save backup</button><button class="btn" data-import>Load backup</button></div>
-    <p class="note">Birthdays stay on this device only.</p>`, el => {
+    <p class="note">${acctUid ? 'Saved to your account.' : 'Birthdays stay on this device only.'}</p>`, el => {
     el.onclick = e => {
       const t = e.target.closest('button'); if (!t) return;
       // The list can be stale if another device changed people while this sheet was open.
@@ -611,7 +622,8 @@ function importBackup() {
       const data = JSON.parse(await input.files[0].text());
       const incoming = window.LifeSync.cleanImport(data, state.people.map(p => p.id), new Date(), uid);
       for (const p of incoming) state.people.push({ ...p, updated: Date.now() });
-      save(); render(); peopleSheet();
+      save(); render();
+      if (state.people.length) peopleSheet(); else alert('No people in that backup.');
     } catch (e) { alert('That file is not a Life Counter backup.'); }
   };
   input.click();
@@ -671,7 +683,7 @@ function compareHTML(a, b, others) {
   const Fa = L.facts(ba, ea), Fb = L.facts(bb, eb);
   const c = L.compare(ba, bb);
   const older = c.aIsOlder ? a : b, younger = c.aIsOlder ? b : a;
-  const gap = span(new Date(0), new Date(c.gapMs));
+  const gap = span(ba, bb);
   const diff = (x, y, dp = 0) => Math.abs(x - y) >= 1e9 ? short(Math.abs(x - y)) : fmt(Math.abs(x - y), dp);
   const row = (k, va, vb, d = '') => `<div class="k">${k}</div><div class="num">${esc(va)}</div><div class="num">${esc(vb)}</div><div class="d num">${d}</div>`;
   const head = (t, d = 'Diff') => `<div class="h">${t}</div><div class="h">${esc(a.name)}</div><div class="h">${esc(b.name)}</div><div class="h" style="text-align:right">${d}</div>`;
@@ -731,6 +743,7 @@ document.addEventListener('click', e => {
   if (t.dataset.pick) { state.selected = t.dataset.pick; persist(); render(); }
   else if (t.dataset.tab) setTab(t.dataset.tab);
   else if ('add' in t.dataset) addSheet();
+  else if ('load' in t.dataset) importBackup();
   else if ('people' in t.dataset) peopleSheet();
   else if ('past' in t.dataset) { state.showPast = t.checked; persist(); renderMilestones(true); }
   else if ('ics' in t.dataset) { const p = person(); downloadIcs([p], 'life-counter-' + p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')); }
@@ -738,15 +751,18 @@ document.addEventListener('click', e => {
 });
 
 // Live tick every second; the rest refreshes each minute.
-let lastMinute = -1;
+let lastMinute = -1, pressing = false;
+document.addEventListener('pointerdown', () => { pressing = true; });
+for (const t of ['pointerup', 'pointercancel']) document.addEventListener(t, () => setTimeout(() => { pressing = false; }, 50));
 setInterval(() => {
   if (!state.people.length || document.hidden) return;
-  renderLive();
+  if (!pressing) renderLive();   // a redraw under a finger loses the tap
   const m = new Date().getMinutes();
-  if (m !== lastMinute) { lastMinute = m; keepScroll('v-ms', renderMilestones); keepScroll('v-friends', renderFriends); }
+  if (m !== lastMinute) { lastMinute = m; keepScroll('v-ms', renderMilestones); keepScroll('v-friends', renderFriends); keepScroll('v-facts', renderFacts); }
 }, 1000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
+  mergeTabs();
   if (state.people.length) render();
   checkBuild();
 });
@@ -754,6 +770,6 @@ document.addEventListener('visibilitychange', () => {
 render();
 checkBuild();
 </script>
-<script type="module" src="cloud.js?v=2026-10-17.2"></script>
+<script type="module" src="cloud.js?v=2026-12-01.1"></script>
 </body>
 </html>

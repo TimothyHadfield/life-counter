@@ -24,14 +24,16 @@ try { db = initializeFirestore(app, { localCache: persistentLocalCache() }); }
 catch (e) { db = initializeFirestore(app, {}); }
 
 // ---------- account sync ----------
-let user = null, unsub = null, ready = false, pushTimer = null, server = null;
+let user = null, unsub = null, ready = false, pushTimer = null, autoTimer = null, server = null;
+let calDirty = false; // this device just made the calendar; otherwise the account's calendar wins
 let status = 'signed-out'; // signed-out | loading | saved | saving | offline | error
 
 function setStatus(s) { status = s; App().cloudChanged(); }
 
 onAuthStateChanged(auth, u => {
   if (unsub) { unsub(); unsub = null; }
-  user = u; ready = false; server = null;
+  clearTimeout(pushTimer); clearTimeout(autoTimer);
+  user = u; ready = false; server = null; calDirty = false;
   if (!u) { App().leaveAccount(); setStatus('signed-out'); return; }
   App().enterAccount(u.uid);
   setStatus('loading');
@@ -41,8 +43,9 @@ onAuthStateChanged(auth, u => {
     if (!ready) {
       ready = true;
       offerGuestPeople(u.uid);
-      if (server.calendarId && !App().calendarId()) App().setCalendarId(server.calendarId, true);
     }
+    // Two devices that each kept their own id used to overwrite each other forever.
+    if (server.calendarId && !calDirty && App().calendarId() !== server.calendarId) App().setCalendarId(server.calendarId, true);
     const local = App().getDoc();
     const merged = S.mergeDocs(server, local);
     App().applyDoc(merged);
@@ -69,29 +72,37 @@ function push() {
   if (!user || !ready) return;
   clearTimeout(pushTimer);
   setStatus('saving');
+  const uid = user.uid, mine = () => user && user.uid === uid;
   pushTimer = setTimeout(async () => {
-    const ref = doc(db, 'users', user.uid);
+    if (!mine()) return;
+    const ref = doc(db, 'users', uid), dirty = calDirty;
     try {
       const merged = await runTransaction(db, async tx => {
         const snap = await tx.get(ref);
         const cur = snap.exists() ? snap.data() : { people: [], deleted: {} };
+        if (!mine()) throw new Error('account changed');
         const m = S.mergeDocs(cur, App().getDoc());
         tx.set(ref, {
           people: m.people, deleted: m.deleted,
-          calendarId: App().calendarId() || cur.calendarId || null,
+          calendarId: (dirty ? App().calendarId() || cur.calendarId : cur.calendarId || App().calendarId()) || null,
           updatedAt: serverTimestamp(),
         });
         return m;
       });
+      if (!mine()) return; // signed out or switched while saving: never mix accounts
+      if (dirty) calDirty = false;
       App().applyDoc(merged);
       setStatus('saved');
     } catch (e) {
       console.warn('save failed', e);
+      if (!mine()) return;
       setStatus(navigator.onLine ? 'error' : 'offline');
     }
   }, 600);
 }
-window.addEventListener('online', () => { if (status === 'offline' || status === 'error') push(); });
+const retry = () => { if (status === 'offline' || status === 'error') push(); };
+window.addEventListener('online', retry);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) retry(); });
 
 // ---------- Google Calendar ----------
 const SCOPE_READ = 'https://www.googleapis.com/auth/calendar.events.readonly';
@@ -183,6 +194,7 @@ async function ensureCalendar() {
   }
   if (!r.ok) throw new Error('Could not make the Life Counter calendar (' + r.status + ')');
   id = (await r.json()).id;
+  calDirty = true;
   App().setCalendarId(id);
   return id;
 }
@@ -199,12 +211,13 @@ function setCal(s) { calStatus = s; App().cloudChanged(); }
 
 let syncing = null;
 async function doSync() {
+  if (!ready) throw new Error('Still loading your people. Try again.'); // an unloaded list would remove every event
   const calId = await ensureCalendar();
   setCal('Syncing…');
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const want = S.desiredEvents(App().getDoc().people, new Date(), tz);
   const have = await listAll(`/calendars/${encodeURIComponent(calId)}/events?privateExtendedProperty=lc%3D1&showDeleted=false`);
-  const plan = S.planCalendar(want, have);
+  const plan = S.planCalendar(want, have, S.desiredEvents(App().getDoc().people, new Date(), tz, true));
   const base = `/calendars/${encodeURIComponent(calId)}/events`;
   const jobs = [
     ...plan.insert.map(e => async () => {
@@ -235,7 +248,6 @@ function syncCalendar(fromTap) {
 }
 
 // Quiet sync after edits, only while a token is still good.
-let autoTimer = null;
 function autoSync() {
   if (!getToken() || !App().calendarId()) return;
   clearTimeout(autoTimer);
@@ -246,18 +258,21 @@ function findBirthdays() {
   return withToken().then(async () => {
     setCal('Looking for birthdays…');
     const a = await listAll('/calendars/primary/events?eventTypes=birthday');
-    const quiet = p => listAll(p).catch(e => { console.warn(e); return []; });
-    const b = await quiet('/calendars/primary/events?eventTypes=default&q=birthday');
+    // A calendar that can't be read is counted, not hidden. Titles say birthday, bday, b-day or just a cake.
+    let missed = 0;
+    const quiet = p => listAll(p).catch(e => { if (e.message === 'needs-connect') throw e; console.warn(e); missed++; return []; });
+    const search = async base => (await Promise.all(S.BIRTHDAY_WORDS.map(w => quiet(base + 'q=' + encodeURIComponent(w))))).flat();
+    const b = await search('/calendars/primary/events?eventTypes=default&');
     // Other calendars too (shared family birthday calendars etc.).
-    const cals = S.birthdayCalendars(await quiet('/users/me/calendarList?minAccessRole=reader'), App().calendarId());
+    const cals = S.birthdayCalendars(await quiet('/users/me/calendarList?minAccessRole=reader&showHidden=true'), App().calendarId());
     const more = await Promise.all(cals.map(c => {
       const base = `/calendars/${encodeURIComponent(c.id)}/events`;
       return c.mode === 'all'
         ? quiet(base).then(xs => xs.map(x => ({ ...x, _bdayCal: true })))
-        : quiet(base + '?q=birthday');
+        : search(base + '?');
     }));
     const found = S.parseBirthdays([...a, ...b, ...more.flat()], new Date());
-    setCal(found.length ? `Found ${found.length} birthdays` : 'No birthdays found in Google Calendar');
+    setCal((found.length ? `Found ${found.length} birthdays` : 'No birthdays found in Google Calendar') + (missed ? ' · some calendars couldn’t be read' : ''));
     return found;
   }).catch(e => { setCal(e.message === 'needs-connect' ? 'Tap again to reconnect Google' : e.message); return null; });
 }
