@@ -192,6 +192,17 @@ await test('first screen can load a backup', async () => {
   await page.context().close();
 });
 
+await test('a long name never pushes Close off the compare sheet', async () => {
+  const page = await newPage({ seed: false });
+  await page.addInitScript(s => localStorage.setItem('lifecounter.v1', s), JSON.stringify({ people: [
+    { id: 'a', name: 'Timmy', date: '2001-01-01', time: null, updated: 1 }, { id: 'b', name: 'Maximilian Featherstonehaugh', date: '2004-01-01', time: null, updated: 1 }] }));
+  await page.goto(BASE); await wait(400);
+  await page.evaluate(() => openCompare('a', 'b'));
+  const r = await page.evaluate(() => { const b = document.querySelector('.cmp-head [data-cancel]').getBoundingClientRect(); return { right: b.right, w: innerWidth }; });
+  if (r.right > r.w - 8) throw new Error(`Close ends at ${r.right} of ${r.w}`);
+  await page.context().close();
+});
+
 await browser.close();
 server.close();
 console.log(`${passed} passed, ${failed} failed`);

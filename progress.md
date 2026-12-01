@@ -24,6 +24,8 @@ Accounts + Google Calendar + compare + passed are built and live. Tim has signed
 | Auto-update + build stamp | live 2026-10-17 (build 2026-10-17.2) | version.json check on open/return, reloads once with `?v=`; stamp at bottom of Account sheet. **Bump BUILD + every `?v=` + version.json on each push** (CLAUDE.md "Shipping a change") |
 | Site icon | live 2026-10-17 (build .2) | `icon.svg` (tab) + `apple-touch-icon.png` 180px (iPhone home screen): amber hourglass on the dark background; both links carry `?v=`; `tests/build.test.js` now checks for them instead of `data:,` |
 
+| December audit 2026-12-01 | build 2026-12-01.1 | Find birthdays: also searches bday / b-day / 🎂 and hidden calendars, reads a title year, prefers the copy with the year, fixes names ("James'", "Happy Birthday Mom", "80th"), skips moved occurrences, says when a calendar couldn't be read. Sync: waits for the account to load (an empty list used to delete every event), keeps reached milestones, account's calendarId wins (two devices looped writes), a save in flight at sign-out no longer lands in guest data. Two tabs merge. Age gaps from real dates. Born-today shows 0. Load backup on the first screen. Long names no longer push Close off the compare sheet. `tests/december.test.js` runs the real cloud.js against stand-ins |
+
 ## Authorized next steps
 - 2026-10-15 · Build accounts + calendar + compare + passed (done).
 - 2026-10-17 · Tim: "any fixes or improvements you feel confident about go ahead and do, pretty much always. You don't have to ask me." Not covered: redesigns, layout, new wording, new features, money, real-data deletes/migrations.
