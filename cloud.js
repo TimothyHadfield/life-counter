@@ -5,7 +5,7 @@ import {
   getAuth, GoogleAuthProvider, signInWithPopup, reauthenticateWithPopup, onAuthStateChanged, signOut,
 } from 'https://www.gstatic.com/firebasejs/12.16.0/firebase-auth.js';
 import {
-  initializeFirestore, persistentLocalCache, doc, onSnapshot, runTransaction, serverTimestamp,
+  initializeFirestore, persistentLocalCache, doc, onSnapshot, getDocFromServer, runTransaction, serverTimestamp,
 } from 'https://www.gstatic.com/firebasejs/12.16.0/firebase-firestore.js';
 
 const S = window.LifeSync;
@@ -209,15 +209,34 @@ async function runPool(items, n, fn) {
 
 function setCal(s) { calStatus = s; App().cloudChanged(); }
 
+// The first snapshot can be a cache miss (empty) or an old cached copy, and a page left open can be hours old.
+// Events are removed for people who aren't in the list, so read the account itself first. Offline this rejects.
+async function refreshFromServer() {
+  const uid = user.uid;
+  let snap;
+  try { snap = await getDocFromServer(doc(db, 'users', uid)); }
+  catch (e) { console.warn(e); throw new Error('Can’t reach your account. Try again online.'); }
+  if (!user || user.uid !== uid) throw new Error('needs-connect');
+  const cur = snap.exists() ? snap.data() : { people: [], deleted: {} };
+  if (cur.calendarId && !calDirty && App().calendarId() !== cur.calendarId) App().setCalendarId(cur.calendarId, true);
+  App().applyDoc(S.mergeDocs(cur, App().getDoc()));
+  return uid;
+}
+
 let syncing = null;
 async function doSync() {
   if (!ready) throw new Error('Still loading your people. Try again.'); // an unloaded list would remove every event
+  const uid = await refreshFromServer();
   const calId = await ensureCalendar();
   setCal('Syncing…');
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const want = S.desiredEvents(App().getDoc().people, new Date(), tz);
   const have = await listAll(`/calendars/${encodeURIComponent(calId)}/events?privateExtendedProperty=lc%3D1&showDeleted=false`);
-  const plan = S.planCalendar(want, have, S.desiredEvents(App().getDoc().people, new Date(), tz, true));
+  if (!user || user.uid !== uid) throw new Error('needs-connect');
+  const { people, deleted } = App().getDoc();
+  const plan = S.planCalendar(S.desiredEvents(people, new Date(), tz), have, S.desiredEvents(people, new Date(), tz, true));
+  // Nobody in the list: only clear the events of people who were really deleted.
+  const gone = new Map(have.map(e => [e.id, deleted[((e.extendedProperties || {}).private || {}).person]]));
+  if (!people.length && plan.remove.some(id => !gone.get(id))) throw new Error('No people in this account. Calendar left alone.');
   const base = `/calendars/${encodeURIComponent(calId)}/events`;
   const jobs = [
     ...plan.insert.map(e => async () => {

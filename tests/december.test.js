@@ -59,7 +59,7 @@ function cloud() {
   const App = { cloudChanged() {}, enterAccount() {}, leaveAccount() { people = []; }, guestDoc: () => ({ people: [] }), getDoc: () => ({ people, deleted: {} }),
     applyDoc: d => { people = d.people; applied.push(d); }, calendarId: () => cal, setCalendarId: (i, s) => { cal = i; if (!s) win.LCCloud.push(); } };
   const win = { LifeSync: S, LCApp: App, addEventListener() {} };
-  let server = null;
+  let server = null, serverDoc, offline = false;
   class GoogleAuthProvider { addScope() {} setCustomParameters() {} static credentialFromResult() { return { accessToken: 't' }; } }
   const store = {}, storage = { getItem: k => store[k] || null, setItem: (k, v) => { store[k] = v; }, removeItem: k => { delete store[k]; } };
   const fetch = async (url, o) => { calls.push((o.method || 'GET') + ' ' + decodeURIComponent(url)); const j = reply(url); return { status: j ? 200 : 500, ok: !!j, json: async () => j, clone: () => ({ text: async () => '' }) }; };
@@ -68,10 +68,11 @@ function cloud() {
     onAuthStateChanged: (_, f) => { authCb = f; }, signOut: async () => {}, initializeFirestore: () => ({}), persistentLocalCache() {}, doc: (_, ...p) => p.join('/'),
     onSnapshot: (_, o, f) => { snapCb = f; return () => {}; },
     runTransaction: async (_, fn) => { const r = await fn({ get: async () => ({ exists: () => !!server, data: () => server }), set: (_, d) => { server = d; tx.push(d); } }); if (hold) await hold; return r; },
+    getDocFromServer: async () => { if (offline) throw new Error('unavailable'); const d = serverDoc === undefined ? server : serverDoc; return { exists: () => !!d, data: () => d }; },
     serverTimestamp: () => 0, console: { warn() {} } };
   new Function(...Object.keys(env), src)(...Object.values(env));
   const snap = (d, fromCache = false) => { server = d; snapCb({ exists: () => !!d, data: () => d, metadata: { fromCache } }); };
-  return { win, App, login: u => authCb(u && { uid: u, email: 'x@example.com' }), snap, tx, calls, applied, setPeople: p => { people = p; }, setCal: c => { cal = c; }, cal: () => cal, people: () => people, setHold: p => { hold = p; }, reply: f => { reply = f; } };
+  return { win, App, setServer: d => { serverDoc = d; }, setOffline: () => { offline = true; }, login: u => authCb(u && { uid: u, email: 'x@example.com' }), snap, tx, calls, applied, setPeople: p => { people = p; }, setCal: c => { cal = c; }, cal: () => cal, people: () => people, setHold: p => { hold = p; }, reply: f => { reply = f; } };
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const P = (id, updated = 1) => ({ id, name: id, date: '2000-01-01', time: null, died: null, updated });
@@ -110,6 +111,72 @@ test('Find birthdays searches bday and cake titles, hidden calendars', async () 
     : /calendars\/fam/.test(url) ? { items: [ev('l', '🎂 Lily', '1999-03-03')] } : { items: [] });
   eq((await c.win.LCCloud.findBirthdays()).map(x => x.name), ['Grandpa', 'Lily']);
   assert(c.calls.some(x => /calendarList.*showHidden=true/.test(x)), 'hidden calendars');
+});
+
+// Cached snapshots: the list on screen can be empty or old while the account (server) has more.
+const evs = (...ps) => S.desiredEvents(ps, new Date(), 'UTC');
+const writes = c => c.calls.filter(x => /^(DELETE|POST|PUT)/.test(x));
+const deletes = c => c.calls.filter(x => /^DELETE/.test(x)).length;
+function calendarWith(snapDoc, serverDoc, events) {
+  const c = cloud();
+  c.login('u'); c.setCal('cal1'); c.snap(snapDoc, true); c.setServer(serverDoc);
+  c.reply(() => ({ id: 'cal1', items: events }));
+  return c;
+}
+const D = (people, deleted = {}) => ({ people, deleted, calendarId: 'cal1' });
+test('cache miss on a fresh browser: no event is removed', async () => {
+  const c = calendarWith(null, D([P('a')]), evs(P('a')));
+  await c.win.LCCloud.syncCalendar();
+  eq([writes(c), c.people().length], [[], 1]);
+});
+test('old cached list: a person added on another device keeps their events', async () => {
+  const c = calendarWith(D([P('a')]), D([P('a'), P('b')]), evs(P('a'), P('b')));
+  await c.win.LCCloud.syncCalendar();
+  eq(writes(c), []);
+});
+test('account can not be read (offline): calendar untouched, and it says so', async () => {
+  const c = calendarWith(D([P('a')]), null, evs(P('a'), P('b')));
+  c.setOffline();
+  await c.win.LCCloud.syncCalendar();
+  eq(writes(c), []);
+  assert(/reach your account/.test(c.win.LCCloud.calStatus), c.win.LCCloud.calStatus);
+});
+test('cache miss never makes a second calendar', async () => {
+  const c = calendarWith(null, D([P('a')]), evs(P('a')));
+  c.setCal(null);
+  await c.win.LCCloud.syncCalendar();
+  eq([writes(c), c.cal()], [[], 'cal1']);
+});
+test('nobody in the account but events in the calendar: refused', async () => {
+  const c = calendarWith(D([]), D([]), evs(P('a')));
+  await c.win.LCCloud.syncCalendar();
+  eq(writes(c), []);
+});
+test('one deleted and one unknown person, list empty: refused', async () => {
+  const c = calendarWith(D([]), D([], { a: 9 }), evs(P('a'), P('b')));
+  await c.win.LCCloud.syncCalendar();
+  eq(writes(c), []);
+});
+test('deleting the last person still clears their events', async () => {
+  const c = calendarWith(D([], { a: 9 }), D([P('a')]), evs(P('a')));
+  c.App.getDoc = () => ({ people: [], deleted: { a: 9 } });
+  await c.win.LCCloud.syncCalendar();
+  eq(deletes(c), evs(P('a')).length);
+});
+test('a person deleted on another device: their events go, the rest stay', async () => {
+  const c = calendarWith(D([P('a'), P('b')]), D([P('a')], { b: 9 }), evs(P('a'), P('b')));
+  const app = c.App.applyDoc; let del = {};
+  c.App.applyDoc = d => { del = d.deleted; app(d); };
+  c.App.getDoc = () => ({ people: c.people(), deleted: del });
+  await c.win.LCCloud.syncCalendar();
+  eq([deletes(c), writes(c).length], [evs(P('b')).length, evs(P('b')).length]);
+});
+test('auto sync after an edit still adds and removes', async () => {
+  const c = calendarWith(D([P('a')]), undefined, evs(P('a')));
+  await c.win.LCCloud.syncCalendar();
+  c.setPeople([P('a'), P('b', 5)]); c.win.LCCloud.push();
+  await wait(4300);
+  eq(c.calls.filter(x => /^POST/.test(x)).length, evs(P('b')).length);
 });
 
 (async () => {
