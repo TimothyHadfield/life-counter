@@ -28,3 +28,9 @@ _One entry per session, newest at the bottom, capped at 60 KB. Older entries are
 - **Built (5db9fbc):** auto-update + stamp; `LifeCalc.isFutureDay` (tomorrow's date got in after 6 pm Utah, form + backup import); edit save by id (edit lost if a cloud snapshot arrived while the form was open) + stale People-sheet rows re-render; `data:,` favicon; tests dates/build/ui; CLAUDE.md bump steps.
 - **Verified how:** new tests failed on old code (dates 3 fails, build 4 fails, ui 7/8 fails), all green on main (21+17+5+5+8). WebKit: old page + newer version.json → exactly 2 page loads, lands on new BUILD; stale page never loops; waits while a sheet is open. phone-view 393 + desktop: stamp visible, no console errors, no overflow. Live: curl version.json + LifeCounter.html show 2026-10-17.1; live phone-view shows "Build 2026-10-17.1".
 - **Open:** real-iPhone auto-update; wording items for Tim ("Birthdays stay on this device only", "twice Me's age", stamp wording).
+
+## 2026-12-30 · Bugs a new-user test found (builder)
+- **Asked (Tim):** "proceede with your recommended picks of improvements ..."; the pick: test each site like a new user and fix the clear bugs.
+- **Built (build 2026-12-30.1):** a refused Save says why on the field's own label line, so nothing moves; birthdays before 1900 are refused (same oldest year as Find birthdays), saved older ones stay and can be edited; an open sheet is one history step, so Back closes it.
+- **Tim could redirect:** the words "pick a date", "can't be in the future", "1900 or later", "can't be before the birthday", "needed"; the year 1900 (it also refuses new entries for ancestors born earlier); Back from a sheet opened from another sheet closes both, as Cancel does.
+- **Left, his call:** anyone born before 1946 is "Silent Gen", though that name usually starts at 1928.

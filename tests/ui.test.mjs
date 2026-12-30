@@ -151,6 +151,101 @@ await test('tomorrow\'s birthday is refused at 8 pm in Utah', async () => {
   await page.context().close();
 });
 
+const field = (page, name, root = '.welcome') => page.textContent(`${root} label:has([name=${name}]) span`);
+const savedPeople = page => page.evaluate(() => JSON.parse(localStorage.getItem('lifecounter.v1') || '{"people":[]}').people);
+
+await test('Save says why a birthday is refused, and the reason goes once it is fixed', async () => {
+  const page = await newPage({ seed: false });
+  await page.goto(BASE); await wait(300);
+  const y = () => page.evaluate(() => document.querySelector('.welcome [data-save]').getBoundingClientRect().top);
+  const top = await y();
+  await page.click('.welcome [data-save]');
+  eq(await field(page, 'date'), 'Birthday · pick a date', 'empty');
+  await page.fill('.welcome [name=date]', '2099-01-01');
+  await page.click('.welcome [data-save]');
+  eq(await field(page, 'date'), 'Birthday · can’t be in the future', 'future');
+  await page.fill('.welcome [name=date]', '1700-01-01');
+  await page.click('.welcome [data-save]');
+  eq(await field(page, 'date'), 'Birthday · 1900 or later', 'too old');
+  eq(await y(), top, 'Save button did not move');
+  eq(await savedPeople(page), [], 'nothing saved');
+  await page.fill('.welcome [name=date]', '1900-01-01');
+  eq(await field(page, 'date'), 'Birthday', 'reason gone after a change');
+  await page.click('.welcome [data-save]');
+  eq((await savedPeople(page)).map(p => p.date), ['1900-01-01'], 'saved');
+  eq(page.errors, [], 'page errors');
+  await page.context().close();
+});
+
+await test('a wrong Passed date or an empty name also says why', async () => {
+  const page = await newPage();
+  await page.goto(BASE); await wait(300);
+  await page.click('[data-add]');
+  await page.fill('#sheet [name=date]', '1990-05-05');
+  await page.click('#sheet [data-save]');
+  eq(await field(page, 'name', '#sheet'), 'Name · needed', 'no name');
+  await page.fill('#sheet [name=name]', 'Casey');
+  await page.fill('#sheet [name=died]', '1980-01-01');
+  await page.click('#sheet [data-save]');
+  eq(await field(page, 'died', '#sheet'), 'Passed (optional) · can’t be before the birthday', 'before birth');
+  await page.fill('#sheet [name=died]', '2099-01-01');
+  await page.click('#sheet [data-save]');
+  eq(await field(page, 'died', '#sheet'), 'Passed (optional) · can’t be in the future', 'future');
+  eq((await savedPeople(page)).length, 2, 'nothing added');
+  await page.context().close();
+});
+
+await test('someone already saved with an older year stays and can still be edited', async () => {
+  const page = await newPage({ seed: false });
+  await page.addInitScript(() => { if (!localStorage.getItem('lifecounter.v1')) localStorage.setItem('lifecounter.v1', JSON.stringify({ people: [{ id: 'g', name: 'Great', date: '1870-03-02', time: null, died: null, updated: 1 }] })); });
+  await page.goto(BASE); await wait(300);
+  await page.click('[data-people]');
+  await page.click('#sheet [data-edit="g"]');
+  await page.fill('#sheet [name=died]', '1940-01-01');
+  await page.click('#sheet [data-save]');
+  eq((await savedPeople(page)).map(p => [p.date, p.died]), [['1870-03-02', '1940-01-01']], 'edited');
+  await page.context().close();
+});
+
+const isOpen = page => page.evaluate(() => document.body.classList.contains('open'));
+await test('Back closes an open sheet instead of leaving the site', async () => {
+  const page = await newPage();
+  await page.goto(BASE + '?before'); await page.goto(BASE); await wait(300);
+  await page.click('[data-people]');
+  await page.click('#sheet [data-add]'); // a sheet opened from a sheet is still one Back
+  await page.goBack({ timeout: 4000 }).catch(() => {}); await wait(400);
+  eq([page.url(), await isOpen(page)], [BASE, false], 'after Back');
+  // Closing it the usual ways uses the step up, so the next Back leaves at once.
+  await page.click('[data-people]'); await page.evaluate(() => document.getElementById('sheetBg').click()); await wait(300);
+  await page.click('[data-add]'); await page.click('#sheet [data-cancel]'); await wait(300);
+  eq(await isOpen(page), false, 'closed');
+  await page.goBack({ timeout: 4000 }).catch(() => {}); await wait(400);
+  eq(page.url(), BASE + '?before', 'Back with nothing open');
+  await page.context().close();
+});
+
+await test('a sheet opened right after another closes still closes with Back', async () => {
+  const page = await newPage();
+  await page.goto(BASE + '?before'); await page.goto(BASE); await wait(300);
+  await page.click('[data-people]');
+  await page.evaluate(() => { closeSheet(); peopleSheet(); }); await wait(400);
+  eq(await isOpen(page), true, 'second sheet stays open');
+  await page.goBack({ timeout: 4000 }).catch(() => {}); await wait(400);
+  eq([page.url(), await isOpen(page)], [BASE, false], 'after Back');
+  await page.context().close();
+});
+
+await test('a reload with a sheet open leaves no dead Back step', async () => {
+  const page = await newPage();
+  await page.goto(BASE + '?before'); await page.goto(BASE); await wait(300);
+  await page.click('[data-people]');
+  await page.reload(); await wait(600);
+  eq(await isOpen(page), false, 'closed after a reload');
+  await page.goBack({ timeout: 4000 }).catch(() => {}); await wait(400);
+  eq(page.url(), BASE + '?before', 'Back');
+  await page.context().close();
+});
+
 await test('no 404s (favicon) and no page errors on load', async () => {
   const page = await newPage();
   await page.goto(BASE); await wait(800);

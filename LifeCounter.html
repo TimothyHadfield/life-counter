@@ -7,8 +7,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Life Counter</title>
-<link rel="icon" href="icon.svg?v=2026-12-01.2" type="image/svg+xml">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=2026-12-01.2">
+<link rel="icon" href="icon.svg?v=2026-12-30.1" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=2026-12-30.1">
 <meta name="description" content="How old you and your friends are in every unit, live to the second, with dated milestones like 1 billion seconds.">
 <style>
   :root {
@@ -168,6 +168,7 @@
   .sheet h3 { margin: 0 0 12px; font-size: 17px; }
   .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
   .field span { font-size: 12px; color: var(--muted); }
+  .field .why { color: var(--danger); }
   .field input {
     font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--line);
     border-radius: 10px; padding: 10px 12px; width: 100%; -webkit-appearance: none; min-height: 44px;
@@ -189,11 +190,11 @@
 <div class="sheet" id="sheet"></div>
 
 <!-- Bump BUILD, every ?v= below and version.json together (tests/build.test.js checks). -->
-<script src="lifecalc.js?v=2026-12-01.2"></script>
-<script src="sync.js?v=2026-12-01.2"></script>
+<script src="lifecalc.js?v=2026-12-30.1"></script>
+<script src="sync.js?v=2026-12-30.1"></script>
 <script>
 'use strict';
-const BUILD = '2026-12-01.2';
+const BUILD = '2026-12-30.1';
 const L = window.LifeCalc;
 const STORE = 'lifecounter.v1';
 const $ = (s, el = document) => el.querySelector(s);
@@ -437,14 +438,28 @@ function welcomeHTML() {
     <p class="note">Have a backup? <button class="btn small" data-load>Load backup</button></p></div>`;
 }
 function bindForm(root, existing) {
+  // A refused Save says why on the field's own label line, so nothing on the form moves.
+  const refuse = (input, why) => {
+    const label = $('span', input.closest('.field'));
+    if (!$('.why', label)) label.insertAdjacentHTML('beforeend', '<span class="why" role="alert"></span>');
+    $('.why', label).textContent = ' · ' + why;
+    input.oninput = () => { const w = $('.why', label); if (w) w.remove(); };
+    input.focus();
+  };
   $('[data-save]', root).onclick = () => {
+    root.querySelectorAll('.why').forEach(w => w.remove());
     const name = $('[name=name]', root).value.trim() || (state.people.length ? '' : 'Me');
     const date = $('[name=date]', root).value;
     const time = $('[name=time]', root).value || null;
-    if (!name) { $('[name=name]', root).focus(); return; }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || L.isFutureDay(date, new Date())) { $('[name=date]', root).focus(); return; }
+    if (!name) return refuse($('[name=name]', root), 'needed');
+    const dateEl = $('[name=date]', root);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return refuse(dateEl, 'pick a date');
+    if (L.isFutureDay(date, new Date())) return refuse(dateEl, 'can’t be in the future');
+    // Same oldest year as Find birthdays. Someone saved earlier with an older date keeps it.
+    if (date < '1900' && !(existing && existing.date === date)) return refuse(dateEl, '1900 or later');
     const diedEl = $('[name=died]', root), died = diedEl && diedEl.value || null;
-    if (died && (died < date || L.isFutureDay(died, new Date()))) { diedEl.focus(); return; }
+    if (died && died < date) return refuse(diedEl, 'can’t be before the birthday');
+    if (died && L.isFutureDay(died, new Date())) return refuse(diedEl, 'can’t be in the future');
     if (existing) {
       // A cloud update while the form was open replaces state.people with new objects,
       // so edit the current copy by id (editing `existing` itself was silently lost). 2026-10-17
@@ -460,12 +475,28 @@ function bindForm(root, existing) {
 }
 
 // ---------- sheet ----------
-let sheetKind = null;
+// An open sheet is one step in the browser's history ({ sheet: true }), so Back closes it
+// instead of leaving the site. Closing it any other way takes that step back.
+let sheetKind = null, steppingBack = false;
+const onSheetStep = () => !!(history.state && history.state.sheet);
+const sheetOpen = () => document.body.classList.contains('open');
 function openSheet(html, after, kind = null) {
   sheetKind = kind;
   $('#sheet').innerHTML = html; document.body.classList.add('open'); if (after) after($('#sheet'));
+  if (!onSheetStep()) history.pushState({ sheet: true }, '');
 }
-function closeSheet() { sheetKind = null; document.body.classList.remove('open'); if (newerBuild) setTimeout(checkBuild, 0); }
+function hideSheet() { sheetKind = null; document.body.classList.remove('open'); if (newerBuild) setTimeout(checkBuild, 0); }
+function stepBack() { if (onSheetStep() && !steppingBack) { steppingBack = true; history.back(); } }
+function closeSheet() {
+  sheetKind = null; document.body.classList.remove('open');
+  if (onSheetStep()) stepBack(); else hideSheet(); // a new build loads only after the step back is done
+}
+window.addEventListener('popstate', () => {
+  const ours = steppingBack; steppingBack = false;
+  // Another sheet opened while the last one's step was still going back: give it its own step.
+  if (ours && sheetOpen()) { if (!onSheetStep()) history.pushState({ sheet: true }, ''); return; }
+  if (!onSheetStep()) hideSheet();
+});
 
 // ---------- new builds reach phones without a hard refresh ----------
 // GitHub Pages lets the phone cache this page for 10 minutes. On open and on coming back,
@@ -770,8 +801,9 @@ document.addEventListener('visibilitychange', () => {
 });
 
 render();
+if (onSheetStep()) stepBack(); // reloaded with a sheet open: it starts closed, so drop its step
 checkBuild();
 </script>
-<script type="module" src="cloud.js?v=2026-12-01.2"></script>
+<script type="module" src="cloud.js?v=2026-12-30.1"></script>
 </body>
 </html>
