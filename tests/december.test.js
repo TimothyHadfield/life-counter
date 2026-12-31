@@ -59,11 +59,12 @@ function cloud() {
   const App = { cloudChanged() {}, enterAccount() {}, leaveAccount() { people = []; }, guestDoc: () => ({ people: [] }), getDoc: () => ({ people, deleted: {} }),
     applyDoc: d => { people = d.people; applied.push(d); }, calendarId: () => cal, setCalendarId: (i, s) => { cal = i; if (!s) win.LCCloud.push(); } };
   const win = { LifeSync: S, LCApp: App, addEventListener() {} };
-  let server = null, serverDoc, offline = false;
+  let server = null, serverDoc, offline = false, yes = false;
+  const asked = [];
   class GoogleAuthProvider { addScope() {} setCustomParameters() {} static credentialFromResult() { return { accessToken: 't' }; } }
   const store = {}, storage = { getItem: k => store[k] || null, setItem: (k, v) => { store[k] = v; }, removeItem: k => { delete store[k]; } };
   const fetch = async (url, o) => { calls.push((o.method || 'GET') + ' ' + decodeURIComponent(url)); const j = reply(url); return { status: j ? 200 : 500, ok: !!j, json: async () => j, clone: () => ({ text: async () => '' }) }; };
-  const env = { window: win, document: { addEventListener() {}, hidden: false }, navigator: { onLine: true }, localStorage: storage, sessionStorage: storage, confirm: () => false, alert() {}, fetch,
+  const env = { window: win, document: { addEventListener() {}, hidden: false }, navigator: { onLine: true }, localStorage: storage, sessionStorage: storage, confirm: t => { asked.push(t); return yes; }, alert() {}, fetch,
     initializeApp: () => ({}), getAuth: () => ({}), GoogleAuthProvider, signInWithPopup() {}, reauthenticateWithPopup: async () => ({}),
     onAuthStateChanged: (_, f) => { authCb = f; }, signOut: async () => {}, initializeFirestore: () => ({}), persistentLocalCache() {}, doc: (_, ...p) => p.join('/'),
     onSnapshot: (_, o, f) => { snapCb = f; return () => {}; },
@@ -72,10 +73,32 @@ function cloud() {
     serverTimestamp: () => 0, console: { warn() {} } };
   new Function(...Object.keys(env), src)(...Object.values(env));
   const snap = (d, fromCache = false) => { server = d; snapCb({ exists: () => !!d, data: () => d, metadata: { fromCache } }); };
-  return { win, App, setServer: d => { serverDoc = d; }, setOffline: () => { offline = true; }, login: u => authCb(u && { uid: u, email: 'x@example.com' }), snap, tx, calls, applied, setPeople: p => { people = p; }, setCal: c => { cal = c; }, cal: () => cal, people: () => people, setHold: p => { hold = p; }, reply: f => { reply = f; } };
+  return { store, asked, sayYes: () => { yes = true; }, win, App, setServer: d => { serverDoc = d; }, setOffline: () => { offline = true; }, login: u => authCb(u && { uid: u, email: 'x@example.com' }), snap, tx, calls, applied, setPeople: p => { people = p; }, setCal: c => { cal = c; }, cal: () => cal, people: () => people, setHold: p => { hold = p; }, reply: f => { reply = f; } };
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const P = (id, updated = 1) => ({ id, name: id, date: '2000-01-01', time: null, died: null, updated });
+
+// Review 2026-12-31: people added as a guest later were never offered to the account.
+test('each guest person is offered once: a new one is asked about, alone', () => {
+  const c = cloud(), acct = d => ({ people: d, deleted: {}, calendarId: null });
+  const visit = guest => { c.App.guestDoc = () => ({ people: guest, deleted: { a: 99 } }); c.login('u'); c.snap(acct([...c.people(), P('z')])); c.login(null); };
+  visit([P('a'), P('b')]);
+  eq(c.asked.length, 1);
+  visit([P('a'), P('b')]);
+  eq(c.asked.length, 1, 'not asked again');
+  c.sayYes();
+  c.App.guestDoc = () => ({ people: [P('a'), P('b'), P('c')], deleted: { z: 99 } });
+  c.login('u'); c.snap(acct([P('z')]));
+  eq(c.asked.length, 2, 'asked about the new one');
+  assert(/\(c\)/.test(c.asked[1]), c.asked[1]);
+  eq(c.people().map(p => p.id), ['z', 'c'], 'only the new one is added, a guest delete removes nobody');
+});
+test('someone the account already has, or deleted, is not offered', () => {
+  const c = cloud();
+  c.App.guestDoc = () => ({ people: [P('a'), P('b')], deleted: {} });
+  c.login('u'); c.snap({ people: [P('a')], deleted: { b: 9 }, calendarId: null });
+  eq(c.asked, []);
+});
 
 test('two devices with different calendar ids do not overwrite each other forever', async () => {
   const c = cloud();

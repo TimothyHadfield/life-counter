@@ -54,17 +54,21 @@ onAuthStateChanged(auth, u => {
   }, err => { console.warn(err); setStatus('error'); });
 });
 
-// First sign-in on this device: offer to add the people saved here (once per account).
+// People saved on this device while signed out: offer each of them to the account once.
+// The key holds the ids already offered (LifeCounter.html turns the old '1' flag into that list).
 function offerGuestPeople(uid) {
-  const flag = 'lifecounter.merged.' + uid;
-  let done = false;
-  try { done = localStorage.getItem(flag) === '1'; localStorage.setItem(flag, '1'); } catch (e) {}
-  if (done) return;
-  const guest = App().guestDoc();
-  if (!guest.people.length) return;
-  const names = guest.people.slice(0, 3).map(p => p.name).join(', ') + (guest.people.length > 3 ? '…' : '');
-  if (confirm(`Add the ${guest.people.length} people saved on this device (${names}) to this account?`)) {
-    App().applyDoc(S.mergeDocs(App().getDoc(), guest));
+  const key = 'lifecounter.merged.' + uid;
+  let offered = [];
+  try { offered = JSON.parse(localStorage.getItem(key)); } catch (e) {}
+  if (!Array.isArray(offered)) offered = [];
+  const guest = App().guestDoc().people, have = S.mergeDocs(server, App().getDoc());
+  const fresh = S.mergeDocs(have, { people: guest }).people // without the ones this account deleted
+    .filter(p => !offered.includes(p.id) && !have.people.some(x => x.id === p.id));
+  try { localStorage.setItem(key, JSON.stringify([...new Set([...offered, ...guest.map(p => p.id)])])); } catch (e) {}
+  if (!fresh.length) return;
+  const names = fresh.slice(0, 3).map(p => p.name).join(', ') + (fresh.length > 3 ? '…' : '');
+  if (confirm(`Add the ${fresh.length} ${fresh.length === 1 ? 'person' : 'people'} saved on this device (${names}) to this account?`)) {
+    App().applyDoc(S.mergeDocs(App().getDoc(), { people: fresh }));
   }
 }
 

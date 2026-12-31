@@ -7,8 +7,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Life Counter</title>
-<link rel="icon" href="icon.svg?v=2026-12-30.1" type="image/svg+xml">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=2026-12-30.1">
+<link rel="icon" href="icon.svg?v=2026-12-31.1" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=2026-12-31.1">
 <meta name="description" content="How old you and your friends are in every unit, live to the second, with dated milestones like 1 billion seconds.">
 <style>
   :root {
@@ -190,11 +190,11 @@
 <div class="sheet" id="sheet"></div>
 
 <!-- Bump BUILD, every ?v= below and version.json together (tests/build.test.js checks). -->
-<script src="lifecalc.js?v=2026-12-30.1"></script>
-<script src="sync.js?v=2026-12-30.1"></script>
+<script src="lifecalc.js?v=2026-12-31.1"></script>
+<script src="sync.js?v=2026-12-31.1"></script>
 <script>
 'use strict';
-const BUILD = '2026-12-30.1';
+const BUILD = '2026-12-31.1';
 const L = window.LifeCalc;
 const STORE = 'lifecounter.v1';
 const $ = (s, el = document) => el.querySelector(s);
@@ -210,7 +210,20 @@ function load(key) {
   } catch (e) {}
   return { people: [], deleted: {}, calendarId: null, selected: null, tab: 'live', showPast: false };
 }
-let state = load(STORE);
+// Signed in last time: start on that account's list, so someone added before cloud.js has loaded lands there.
+// The first cloud snapshot merges them in; if it turns out nobody is signed in, leaveAccount goes back to the guest list.
+const LAST = 'lifecounter.last';
+let confirmed = false; // the sign-in was really there this visit
+try {
+  acctUid = localStorage.getItem(LAST) || null;
+  if (acctUid) storeKey = 'lifecounter.acct.' + acctUid;
+  // Old flag "asked once" -> the guest people it covered, noted before anyone new can be added.
+  for (const k of Object.keys(localStorage)) {
+    if (k.startsWith('lifecounter.merged.') && localStorage.getItem(k) === '1') localStorage.setItem(k, JSON.stringify(load(STORE).people.map(p => p.id)));
+  }
+} catch (e) {}
+let state = load(storeKey);
+const startIds = new Set(state.people.map(p => p.id));
 function persist() { try { localStorage.setItem(storeKey, JSON.stringify(state)); } catch (e) {} }
 // Another tab of this site saved: merge it in, so this tab's next save can't undo it.
 function mergeTabs() {
@@ -224,6 +237,8 @@ const plain = o => JSON.parse(JSON.stringify(o));
 // The cloud module (cloud.js) talks to the app only through this.
 window.LCApp = {
   enterAccount(uid) {
+    confirmed = true;
+    try { localStorage.setItem(LAST, uid); } catch (e) {}
     if (acctUid === uid) return;
     const ui = { selected: state.selected, tab: state.tab, showPast: state.showPast };
     acctUid = uid; storeKey = 'lifecounter.acct.' + uid;
@@ -231,7 +246,15 @@ window.LCApp = {
     render();
   },
   leaveAccount() {
-    if (acctUid) { acctUid = null; storeKey = STORE; state = load(STORE); render(); }
+    try { localStorage.removeItem(LAST); } catch (e) {}
+    if (acctUid) {
+      // Started on the account's list but nobody was signed in: whoever was added meanwhile stays on screen.
+      const added = confirmed ? [] : state.people.filter(p => !startIds.has(p.id)), picked = state.selected;
+      acctUid = null; storeKey = STORE; state = load(STORE);
+      if (added.length) { state.people.push(...added); state.selected = picked; persist(); }
+      render();
+    }
+    confirmed = false;
     refreshCloudBits();
   },
   guestDoc() { const g = load(STORE); return plain({ people: g.people, deleted: g.deleted || {} }); },
@@ -804,6 +827,6 @@ render();
 if (onSheetStep()) stepBack(); // reloaded with a sheet open: it starts closed, so drop its step
 checkBuild();
 </script>
-<script type="module" src="cloud.js?v=2026-12-30.1"></script>
+<script type="module" src="cloud.js?v=2026-12-31.1"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 // Run: node tests/ui.test.mjs [root folder, default = this repo]
 // Browser tests in Safari's engine (Playwright WebKit, iPhone size) against a local server.
 // Needs Playwright: uses the copy in ~/.claude/tools if this folder has none; skips otherwise.
-// Never touches Firebase: cloud.js is served as an empty module.
+// Never touches Firebase: cloud.js is served as an empty module, or with a stand-in Firebase. LC_SHOTS=<dir> saves screenshots.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,6 +23,20 @@ const html = fs.readFileSync(path.join(ROOT, 'LifeCounter.html'), 'utf8');
 const CUR = (html.match(/const BUILD = '([^']+)';/) || [])[1] || 'none';
 const asBuild = b => html.replace(/const BUILD = '[^']+';/, `const BUILD = '${b}';`).replace(/\?v=[\w.-]+"/g, `?v=${b}"`);
 
+// cloud.js with its three Firebase imports replaced by a stand-in the tests drive through window.fb.
+const FB = `
+  const fb = window.fb = { server: null, auth: null, snap: () => {} };
+  const snapOf = d => ({ exists: () => !!d, data: () => JSON.parse(JSON.stringify(d)), metadata: { fromCache: false } });
+  const initializeApp = () => ({}), getAuth = () => ({}), signInWithPopup = async () => {}, reauthenticateWithPopup = async () => ({}), signOut = async () => fb.auth(null);
+  class GoogleAuthProvider {}
+  const onAuthStateChanged = (_, f) => { fb.auth = f; };
+  const initializeFirestore = () => ({}), persistentLocalCache = () => ({}), doc = (_, ...p) => p.join('/'), serverTimestamp = () => 0;
+  const onSnapshot = (_, o, f) => { fb.snap = () => f(snapOf(fb.server)); return () => { fb.snap = () => {}; }; };
+  const getDocFromServer = async () => snapOf(fb.server);
+  const runTransaction = async (_, fn) => fn({ get: async () => snapOf(fb.server), set: (_, d) => { fb.server = JSON.parse(JSON.stringify(d)); } });
+`;
+const realCloud = () => FB + fs.readFileSync(path.join(ROOT, 'cloud.js'), 'utf8').replace(/import [\s\S]*?from '[^']+';/g, '');
+
 // srv.version = what version.json says; srv.page(query) = which HTML to serve.
 const srv = { version: CUR, page: () => html, docs: [], notFound: [] };
 const server = http.createServer((req, res) => {
@@ -32,7 +46,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' }); return res.end(srv.page(u.searchParams));
   }
   if (u.pathname === '/version.json') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ build: srv.version })); }
-  if (u.pathname === '/cloud.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end('// no Firebase in tests'); }
+  if (u.pathname === '/cloud.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end(srv.cloud ? realCloud() : '// no Firebase in tests'); }
   const f = path.join(ROOT, path.normalize(u.pathname));
   if (f.startsWith(ROOT) && fs.existsSync(f) && fs.statSync(f).isFile()) {
     res.writeHead(200, { 'content-type': f.endsWith('.js') ? 'text/javascript' : 'application/octet-stream' }); return res.end(fs.readFileSync(f));
@@ -57,7 +71,7 @@ async function newPage(opts = {}) {
   return page;
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const reset = () => { srv.docs = []; srv.notFound = []; srv.version = CUR; srv.page = () => html; };
+const reset = () => { srv.cloud = false; srv.docs = []; srv.notFound = []; srv.version = CUR; srv.page = () => html; };
 
 let passed = 0, failed = 0;
 async function test(name, fn) {
@@ -297,6 +311,79 @@ await test('a long name never pushes Close off the compare sheet', async () => {
   if (r.right > r.w - 8) throw new Error(`Close ends at ${r.right} of ${r.w}`);
   await page.context().close();
 });
+
+// ---------- the real cloud.js on a stand-in Firebase (review 2026-12-31) ----------
+// Sign-in resolves only when the test calls fb.auth(...), as on a slow connection. fb.server is the account.
+const DANA = { id: 'd4', name: 'Dana', date: '1999-09-09', time: null, died: null, updated: 1 };
+const uids = page => page.evaluate(() => state.people.map(p => p.name));
+async function cloudPage(store) {
+  srv.cloud = true;
+  const page = await newPage({ seed: false });
+  await page.addInitScript(s => { if (!localStorage.getItem('seeded')) { localStorage.setItem('seeded', '1'); for (const [k, v] of Object.entries(s)) localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v)); } }, store);
+  page.asked = [];
+  page.on('dialog', d => { page.asked.push(d.message()); d.accept(); });
+  await page.goto(BASE); await wait(500);
+  return page;
+}
+const addPerson = async (page, name) => {
+  await page.click('[data-add]'); await page.fill('#sheet [name=name]', name); await page.fill('#sheet [name=date]', '1990-05-05'); await page.click('#sheet [data-save]'); await wait(200);
+};
+const signedIn = page => page.evaluate(async d => { fb.server = fb.server || d; fb.auth({ uid: 'u1', email: 'x@example.com' }); fb.snap(); await new Promise(r => setTimeout(r, 900)); }, { people: [DANA], deleted: {}, calendarId: null });
+const inAccount = page => page.evaluate(() => fb.server.people.map(p => p.name));
+
+await test('someone added before the account has loaded reaches the account', async () => {
+  const page = await cloudPage({ 'lifecounter.v1': PEOPLE, 'lifecounter.acct.u1': { people: [DANA], deleted: {} }, 'lifecounter.last': 'u1', 'lifecounter.merged.u1': '1' });
+  eq(await uids(page), ['Dana'], 'starts on the account list');
+  await addPerson(page, 'Early');
+  await signedIn(page);
+  eq([await uids(page), await inAccount(page), page.asked], [['Dana', 'Early'], ['Dana', 'Early'], []], 'on screen, in the account, no question');
+  eq((await savedPeople(page)).map(p => p.name), ['Alex', 'Blair'], 'guest list untouched');
+  await page.context().close();
+});
+
+await test('first visit on this build: someone added too early is offered, the older ones are not', async () => {
+  const page = await cloudPage({ 'lifecounter.v1': PEOPLE, 'lifecounter.acct.u1': { people: [DANA], deleted: {} }, 'lifecounter.merged.u1': '1' });
+  await addPerson(page, 'Early');
+  await signedIn(page);
+  eq([await uids(page), await inAccount(page)], [['Dana', 'Early'], ['Dana', 'Early']], 'on screen and in the account');
+  eq(page.asked, ['Add the 1 person saved on this device (Early) to this account?'], 'asked about Early only');
+  await page.reload(); await wait(500);
+  eq(await uids(page), ['Dana', 'Early'], 'next visit starts on the account list');
+  await page.context().close();
+});
+
+await test('signed out after all: back to the guest list, with whoever was just added', async () => {
+  const page = await cloudPage({ 'lifecounter.v1': PEOPLE, 'lifecounter.acct.u1': { people: [DANA], deleted: {} }, 'lifecounter.last': 'u1' });
+  await addPerson(page, 'Early');
+  await page.evaluate(() => fb.auth(null)); await wait(200);
+  eq([await uids(page), await page.evaluate(() => localStorage.getItem('lifecounter.last'))], [['Alex', 'Blair', 'Early'], null], 'guest list');
+  await page.context().close();
+});
+
+await test('signing out shows the guest list, now and on the next visit', async () => {
+  const page = await cloudPage({ 'lifecounter.v1': PEOPLE, 'lifecounter.acct.u1': { people: [DANA], deleted: {} }, 'lifecounter.last': 'u1', 'lifecounter.merged.u1': '1' });
+  await signedIn(page); await addPerson(page, 'Casey'); await wait(900);
+  await page.evaluate(() => LCCloud.signOut()); await wait(200);
+  eq(await uids(page), ['Alex', 'Blair'], 'after signing out');
+  await page.reload(); await wait(500);
+  eq(await uids(page), ['Alex', 'Blair'], 'next visit');
+  await page.context().close();
+});
+
+await test('a half-typed first form survives the account loading', async () => {
+  const page = await cloudPage({ 'lifecounter.last': 'u1' });
+  await page.fill('.welcome [name=name]', 'Half');
+  await page.evaluate(() => { fb.server = { people: [], deleted: {}, calendarId: null }; fb.auth({ uid: 'u1', email: '' }); fb.snap(); }); await wait(200);
+  eq(await page.inputValue('.welcome [name=name]'), 'Half', 'still typed');
+  await page.context().close();
+});
+
+if (process.env.LC_SHOTS) for (const [w, h] of [[393, 659], [1280, 800]]) {
+  const page = await cloudPage({ 'lifecounter.v1': PEOPLE, 'lifecounter.acct.u1': { people: [DANA], deleted: {} }, 'lifecounter.last': 'u1' });
+  await page.setViewportSize({ width: w, height: h }); await wait(300);
+  await page.screenshot({ path: path.join(process.env.LC_SHOTS, `lc-start-${w}.png`) });
+  await page.context().close();
+}
 
 await browser.close();
 server.close();
