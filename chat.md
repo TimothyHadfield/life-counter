@@ -34,3 +34,9 @@ _One entry per session, newest at the bottom, capped at 60 KB. Older entries are
 - **Built (build 2026-12-30.1):** a refused Save says why on the field's own label line, so nothing moves; birthdays before 1900 are refused (same oldest year as Find birthdays), saved older ones stay and can be edited; an open sheet is one history step, so Back closes it.
 - **Tim could redirect:** the words "pick a date", "can't be in the future", "1900 or later", "can't be before the birthday", "needed"; the year 1900 (it also refuses new entries for ancestors born earlier); Back from a sheet opened from another sheet closes both, as Cancel does.
 - **Left, his call:** anyone born before 1946 is "Silent Gen", though that name usually starts at 1928.
+
+## 2026-12-31 · Code-review fixes (builder from the manager)
+- **Asked (Tim):** "I want to change and improve things specifically, a code review would be good, but also something where it would actually be improved in some way aswell".
+- **Built (build 2026-12-31.1):** people added before the account has loaded reach the account; new guest people are offered to an account once each instead of only at the first sign-in; the question says "1 person" for one.
+- **Verified how:** new tests seen failing on the old code (december 2, ui 4), then all green; WebKit with the real cloud.js and a stand-in Firebase; screenshots at 393 and 1280.
+- **Open:** real Google sign-in not run; people already stranded in a guest list are not offered; the name for births before 1928 (Tim).

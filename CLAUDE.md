@@ -43,6 +43,8 @@ Plan for accounts/calendar: `docs/accounts-calendar-plan.md`.
 ## Data
 - Person: `{id, name, date 'YYYY-MM-DD', time 'HH:MM'|null, died 'YYYY-MM-DD'|null, updated ms, googleId?, noYear?}`
 - Guest: localStorage `lifecounter.v1`. Signed in: `lifecounter.acct.<uid>` + Firestore `users/{uid}` `{people, deleted, calendarId, updatedAt}`.
+- `lifecounter.last` = last signed-in uid: the page starts on that account's local copy while Firebase loads. `lifecounter.merged.<uid>` = JSON list
+  of guest ids already offered to that account.
 - `save()` = local + cloud push (+ calendar auto-sync if token valid). `persist()` = local only. Use `persist()` for
   view-only state (tab, picked person, Past toggle) so taps don't write to Firestore.
 - Anything that reaches HTML goes through `esc()`. Backup files are untrusted: import only via `LifeSync.cleanImport`.
